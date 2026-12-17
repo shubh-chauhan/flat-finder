@@ -19,9 +19,9 @@ async function city(env, origin, id) {
 const KINDS = ['apartment', 'builder floor', 'villa', 'plot', 'commercial', 'other'];
 const PLACES = ['park', 'metro', 'rail', 'school', 'hospital', 'shopping'];
 const FILTERS = {
-  city: { type: 'string', description: 'City id, e.g. "gurgaon"', default: 'gurgaon' },
+  city: { type: 'string', description: 'City id: "ahmedabad" or "gurgaon"', default: 'ahmedabad' },
   mode: { type: 'string', enum: ['buy', 'rent'], default: 'buy', description: 'Which price the budget and price sorting use' },
-  localities: { type: 'array', items: { type: 'string' }, description: 'Sectors or localities, e.g. ["Sector 56", "Golf Course Road"] or ["56", "57"]. Matches the locality exactly, or as its start ("Sohna" also matches "Sohna Road"). Use list_localities to see names.' },
+  localities: { type: 'array', items: { type: 'string' }, description: 'Sectors or localities, e.g. ["Bopal", "South Bopal", "Sector 56"] or ["56", "57"] (numbers mean Gurgaon sectors). Matches the locality exactly, or as its start ("Shela" also matches "Shela Road"). Use list_localities to see names.' },
   name_contains: { type: 'string', description: 'Words that must appear in the society name, developer or locality, e.g. "DLF" or "Ireo"' },
   within_km_of: { type: 'object', properties: { lat: { type: 'number' }, lng: { type: 'number' }, km: { type: 'number' } }, required: ['lat', 'lng', 'km'], description: 'Only societies within km of a point, e.g. an office. Results then show distance_km.' },
   bhk: { type: 'array', items: { type: 'integer' }, description: 'BHK types, e.g. [3,4]' },
@@ -60,17 +60,17 @@ const TOOLS = [
   {
     name: 'list_localities',
     description: 'Every sector or locality in a city with its number of societies and its centre point. Use to find the exact locality names.',
-    inputSchema: { type: 'object', properties: { city: { type: 'string', default: 'gurgaon' }, contains: { type: 'string' } } },
+    inputSchema: { type: 'object', properties: { city: { type: 'string', default: 'ahmedabad' }, contains: { type: 'string' } } },
   },
   {
     name: 'get_society',
     description: 'Full details for one society by name: unit types and bedroom sizes with sources, buy and rent prices per BHK, resident ratings by category, review snippets, description, nearby places, amenities and links.',
-    inputSchema: { type: 'object', properties: { city: { type: 'string', default: 'gurgaon' }, name: { type: 'string' } }, required: ['name'] },
+    inputSchema: { type: 'object', properties: { city: { type: 'string', default: 'ahmedabad' }, name: { type: 'string' } }, required: ['name'] },
   },
   {
     name: 'compare_societies',
     description: 'Side-by-side comparison of up to 10 societies by name: per-BHK prices, rents, sizes, smallest bedrooms, score, rating, nearby, amenities.',
-    inputSchema: { type: 'object', properties: { city: { type: 'string', default: 'gurgaon' }, mode: { type: 'string', enum: ['buy', 'rent'], default: 'buy' }, names: { type: 'array', items: { type: 'string' }, maxItems: 10 } }, required: ['names'] },
+    inputSchema: { type: 'object', properties: { city: { type: 'string', default: 'ahmedabad' }, mode: { type: 'string', enum: ['buy', 'rent'], default: 'buy' }, names: { type: 'array', items: { type: 'string' }, maxItems: 10 } }, required: ['names'] },
   },
 ];
 
@@ -222,7 +222,7 @@ function detail(s, extra) {
 }
 
 async function callTool(name, args, env, origin) {
-  const id = args.city || 'gurgaon';
+  const id = args.city || 'ahmedabad';
   const data = await city(env, origin, id);
   if (name === 'search_societies' || name === 'breakdown') {
     const crit = criteria(args);

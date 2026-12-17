@@ -1,7 +1,11 @@
 """Read every bedroom's printed size off floor plan images with local OCR (macOS Vision), cross-checked by Jev.
 
-usage: uv run --with pyobjc-framework-Vision --with pyobjc-framework-Quartz python plan_ocr.py gurgaon
-       -> data/verified/<city>-ocr.json
+usage: uv run --with pyobjc-framework-Vision --with pyobjc-framework-Quartz python plan_ocr.py gurgaon   (macOS)
+       python plan_ocr.py ahmedabad   (Windows/Linux: pip install --user rapidocr-onnxruntime pillow)
+       -> data/verified/<city>-ocr.json   (resumable: plans already read are kept)
+
+Images are downloaded to cache/plans/ on first use. On macOS the reading uses Vision (ocr.py), elsewhere
+RapidOCR (ocr_rapid.py). Without a Jev file for the city the OCR reading stands alone.
 
 OCR returns text boxes; code pairs each bedroom label with the size printed under or beside it, so the
 "smallest of all bedrooms" is arithmetic, not a model's judgement. A plan counts as read when the number
@@ -13,17 +17,37 @@ import json
 import pathlib
 import re
 import sys
-from concurrent.futures import ProcessPoolExecutor
+import time
+import urllib.request
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).parent
 CACHE = ROOT / "cache" / "plans"
+MAC = sys.platform == "darwin"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 
-BED = re.compile(r"\b(M\.?\s*|MASTER\s*|KIDS?\s*|GUEST\s*)?(BED\s*-?\s*ROOM|BEDROOM|BED\s*RM|B\.?\s*R\.?\b)|\bKIDS?\s*ROOM|\bGUEST\s*ROOM", re.I)
+
+def fetch(url, f):
+    """Download a plan image once, politely (about one request per second per worker)."""
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            data = urllib.request.urlopen(req, timeout=40).read()
+            CACHE.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(data)
+            time.sleep(1.0)
+            return True
+        except Exception:
+            time.sleep(3 * (attempt + 1))
+    return False
+
+# also accepts common OCR slips on a 2D plan's label: BEOROOM, BEDRQOM, BED R0OM
+BED = re.compile(r"\b(M\.?\s*|MASTER\s*|KIDS?\s*|GUEST\s*)?(BED\s*-?\s*ROOM|BEDROOM|B[E3][DO0]\s*-?\s*R[O0Q][O0Q]M|BED\s*RM|B\.?\s*R\.?\b)|\bKIDS?\s*ROOM|\bGUEST\s*ROOM", re.I)
 NOT_BED = re.compile(r"TOILET|BATH|WASH|DRESS|BALCONY|LOBBY|W\.?C\b|SERVANT|STAFF|UTILITY|STORE|STUDY", re.I)
 FT_SIDE = r"(\d{1,2})\s*(?:'|-)\s*-?\s*(\d{1,2}(?:\.\d+)?)?\s*\"?"
 FT_PAIR = re.compile(FT_SIDE + r"\s*X\s*" + FT_SIDE)
 MM_PAIR = re.compile(r"\b(\d{4})\s*X\s*(\d{4})\b")
-M_PAIR = re.compile(r"\b(\d{1,2}\.\d{2})\s*(?:M\s*)?X\s*(\d{1,2}\.\d{2})\b")
+M_PAIR = re.compile(r"\b(\d{1,2}\.\d{2,3})\s*(?:M\s*)?X\s*(\d{1,2}\.\d{2,3})\b")  # metres: 3.00X3.685
 
 
 def clean(t):
@@ -98,10 +122,13 @@ def bedrooms_from_boxes(boxes):
 def read_image(args):
     url, bhk_hint = args
     f = CACHE / (hashlib.sha1(url.encode()).hexdigest() + ".jpg")
-    if not f.exists():
+    if not f.exists() and not fetch(url, f):
         return url, {"status": "no image"}
     try:
-        from ocr import ocr
+        from ocr import ocr  # noqa: F401  (macOS Vision)
+    except ImportError:
+        from ocr_rapid import ocr
+    try:
         boxes = ocr(f)
     except Exception as e:
         return url, {"status": "ocr error", "error": str(e)[:120]}
@@ -131,21 +158,32 @@ def judge(r, jev):
 
 def main(city="gurgaon"):
     data = json.loads((ROOT.parent / "web" / "public" / "data" / f"{city}.json").read_text())
-    jev = json.loads((ROOT.parent / "data" / "verified" / f"{city}-ai.json").read_text())["plans"]
+    jev_file = ROOT.parent / "data" / "verified" / f"{city}-ai.json"
+    jev = json.loads(jev_file.read_text())["plans"] if jev_file.exists() else {}
+    out_file = ROOT.parent / "data" / "verified" / f"{city}-ocr.json"
+    engine = "macOS Vision OCR" if MAC else "RapidOCR (local)"
+    engine += " + Jev check" if jev else ""
     jobs, sid_of = [], {}
     for s in data["societies"]:
         for b, urls in (s.get("plan_links") or {}).items():
             for u in urls[:3]:
                 jobs.append((u, b))
                 sid_of[u] = s["id"]
-    out = {}
-    with ProcessPoolExecutor(max_workers=6) as ex:
-        for i, (u, r) in enumerate(ex.map(read_image, jobs, chunksize=8), 1):
+    out = json.loads(out_file.read_text())["plans"] if out_file.exists() else {}
+    out = {u: r for u, r in out.items() if r.get("status") not in ("no image", "ocr error")}  # retry failures
+    jobs = [j for j in jobs if j[0] not in out]
+    print(f"{len(out)} plans already read, {len(jobs)} to go", flush=True)
+    save = lambda: out_file.write_text(json.dumps({"engine": engine, "plans": out}, indent=0))
+    # processes on macOS (Vision is single-threaded per call); threads elsewhere (onnxruntime releases the GIL)
+    pool = ProcessPoolExecutor(max_workers=6) if MAC else ThreadPoolExecutor(max_workers=3)
+    with pool as ex:
+        for i, (u, r) in enumerate(ex.map(read_image, jobs, chunksize=8 if MAC else 1), 1):
             r["sid"] = sid_of[u]
             out[u] = judge(r, jev.get(u)) if "bedrooms" in r else r
             if i % 200 == 0:
                 print(f"{i}/{len(jobs)}", flush=True)
-    (ROOT.parent / "data" / "verified" / f"{city}-ocr.json").write_text(json.dumps({"engine": "macOS Vision OCR + Jev check", "plans": out}, indent=0))
+                save()
+    save()
     from collections import Counter
     print(Counter(r["status"] for r in out.values()).most_common())
     print("societies with a read plan", len({r["sid"] for r in out.values() if r["status"] == "read"}))
